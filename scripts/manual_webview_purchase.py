@@ -1,6 +1,7 @@
 """
-웹뷰(Playwright + VLM) 단독 실행 테스트 스크립트
-실행: python tests/test_webview_standalone.py
+웹뷰(Playwright + VLM) 수동 실행 스크립트 — 실제 컬리 계정으로 로그인·구매 흐름을 돌린다.
+주의: pytest 대상이 아니며, 실제 주문이 발생할 수 있으니 테스트 계정으로만 실행할 것.
+실행: python scripts/manual_webview_purchase.py
 """
 import os
 import sys

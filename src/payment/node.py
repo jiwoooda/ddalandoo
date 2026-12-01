@@ -236,6 +236,63 @@ def _extract_last_user_text(messages: Optional[list]) -> str:
     return ""
 
 
+# ── HITL 확인 게이트 ──────────────────────────────────────────────
+# 결제 확인 3단계(배송지 → 결제수단 → 비밀번호)는 사용자가 "명시적으로 동의"한
+# 경우에만 다음 단계로 넘어간다. route()는 stage=payment_processing이면 intent와
+# 무관하게 이 노드로 보내므로(cancel만 예외), 동의 여부는 여기서 직접 확인해야
+# 한다 — 확인하지 않으면 "아니요"도 다음 단계로 진행되고, 비밀번호 단계에서는
+# 거절 발화로도 주문이 실행된다.
+_SPOKEN_DIGITS = {
+    "공": "0", "영": "0", "일": "1", "이": "2", "삼": "3", "사": "4",
+    "오": "5", "육": "6", "칠": "7", "팔": "8", "구": "9",
+}
+_PASSWORD_SUFFIXES = ("입니다", "이에요", "예요", "이요", "요")
+_PASSWORD_MASK = "[결제 비밀번호 입력]"
+
+
+def _extract_password(text: str) -> Optional[str]:
+    """발화에서 4~6자리 결제 비밀번호를 꺼낸다. "1234", "1 2 3 4", 음성 인식
+    결과처럼 한글로 읽은 "일이삼사"를 모두 받는다. 없으면 None."""
+    compact = re.sub(r"[\s\-.,!?~]", "", text or "")
+    match = re.search(r"(?<!\d)\d{4,6}(?!\d)", compact)
+    if match:
+        return match.group()
+    for suffix in _PASSWORD_SUFFIXES:
+        if compact.endswith(suffix) and len(compact) > len(suffix):
+            compact = compact[: -len(suffix)]
+            break
+    if 4 <= len(compact) <= 6 and all(ch in _SPOKEN_DIGITS for ch in compact):
+        return "".join(_SPOKEN_DIGITS[ch] for ch in compact)
+    return None
+
+
+def _masked_password_message(messages: Optional[list]) -> list:
+    """마지막 사용자 발화(비밀번호)를 같은 id로 덮어써 state에 평문이 남지 않게
+    한다(add_messages는 같은 id면 교체). id가 없으면 아무것도 하지 않는다."""
+    for msg in reversed(messages or []):
+        msg_type = getattr(msg, "type", None)
+        if msg_type in ("human", "user"):
+            msg_id = getattr(msg, "id", None)
+            if not msg_id:
+                return []
+            from langchain_core.messages import HumanMessage
+            return [HumanMessage(content=_PASSWORD_MASK, id=msg_id)]
+    return []
+
+
+def _hold_step(pending_type: str, message: str, log_in: dict, reason: str) -> PaymentAgentUpdate:
+    """다음 단계로 진행하지 않고 같은 확인 단계에 머문다."""
+    output = {
+        "stage": "payment_processing",
+        "error": None,
+        "last_agent": "payment_agent",
+        "pending_action": {"type": pending_type, "message": message},
+    }
+    agent_logger.log_payment_agent(log_in, output)
+    agent_logger.log(f"[payment_agent] {pending_type} 대기 유지 | {reason}")
+    return output
+
+
 # WON-19 Unit 4: 결제 흐름 대기 중(address_confirm/payment_method_confirm/
 # payment_password) 결제수단/배송 질문에 결정론적으로 답한다.
 _PAYMENT_FLOW_ASK_PENDING_TYPES = frozenset({"address_confirm", "payment_method_confirm", "payment_password"})
@@ -578,6 +635,17 @@ def payment_agent_node(state: PaymentAgentInput) -> PaymentAgentUpdate:
         if guard:
             agent_logger.log_payment_agent(_log_in, guard)
             return guard
+        if intent != "confirm":
+            current = _short_address(_format_address(_build_delivery_address(state)))
+            if intent == "deny":
+                return _hold_step(
+                    "address_confirm", "그럼 어디로 보내드릴까요? 새 주소를 말씀해 주세요.",
+                    _log_in, "배송지 거절 → 새 주소 요청",
+                )
+            return _hold_step(
+                "address_confirm", f"{current}로 보낼게요. 맞으시죠?",
+                _log_in, f"동의 아님(intent={intent}) → 재확인",
+            )
         cart = mock_get_cart(user_id)
         # WON-33 Unit 3 — P16(장바구니 있음)/P17(단품). 품목·총액 + 결제수단 fact.
         payment_msg = commerce_voice.render_voice(cf.build_bundle(
@@ -603,6 +671,13 @@ def payment_agent_node(state: PaymentAgentInput) -> PaymentAgentUpdate:
         if guard:
             agent_logger.log_payment_agent(_log_in, guard)
             return guard
+        if intent != "confirm":
+            return _hold_step(
+                "payment_method_confirm",
+                "지금은 네이버페이로만 결제할 수 있어요. 네이버페이로 결제할까요? "
+                "그만두시려면 '취소'라고 말씀해 주세요.",
+                _log_in, f"동의 아님(intent={intent}) → 재확인",
+            )
         output = {
             "stage": "payment_processing",
             "error": None,
@@ -626,6 +701,21 @@ def payment_agent_node(state: PaymentAgentInput) -> PaymentAgentUpdate:
         if guard:
             agent_logger.log_payment_agent(_log_in, guard)
             return guard
+        password = _extract_password(_extract_last_user_text(state.get("messages")))
+        masked = _masked_password_message(state.get("messages")) if password else []
+        if intent == "deny":
+            return _hold_step(
+                "payment_password",
+                "결제는 진행하지 않았어요. 결제하시려면 비밀번호를, 그만두시려면 '취소'라고 말씀해 주세요.",
+                _log_in, "비밀번호 단계에서 거절",
+            )
+        if password is None:
+            return _hold_step(
+                "payment_password", "결제 비밀번호 숫자 4~6자리를 말씀해 주세요.",
+                _log_in, "비밀번호 형식 아님",
+            )
+        # mock 결제라 실제 비밀번호 대조는 없다 — 형식만 검증한다. 실 결제 연동 시
+        # 여기서 결제사 인증 결과를 확인해야 한다.
         delivery_address = _build_delivery_address(state)
         # 정상 플로우라면 Step 0/1-5에서 이미 발급됐어야 하지만, 방어적으로
         # 없으면 여기서라도 생성한다 — 결제 실행 노드에 자동 Retry를 붙이지
@@ -642,6 +732,7 @@ def payment_agent_node(state: PaymentAgentInput) -> PaymentAgentUpdate:
         except IdempotencyConflictError as e:
             agent_logger.log(f"[payment_agent] 결제 멱등성 충돌: {e}")
             output = {
+                **({"messages": masked} if masked else {}),
                 # stage="failed"로 두면 after_respond()가 그래프를 바로 end해서
                 # 사용자가 "다시 시도할까요?"에 답할 수 없다 — payment_processing을
                 # 유지해 route()가 다음 턴에도 무조건 payment_agent로 되돌리게 한다.
@@ -666,6 +757,7 @@ def payment_agent_node(state: PaymentAgentInput) -> PaymentAgentUpdate:
         except Exception as e:
             agent_logger.log(f"[payment_agent] 주문 처리 오류: {e}")
             output = {
+                **({"messages": masked} if masked else {}),
                 "stage": "payment_processing",
                 "error": "payment_failed",
                 "last_agent": "payment_agent",
@@ -699,6 +791,7 @@ def payment_agent_node(state: PaymentAgentInput) -> PaymentAgentUpdate:
         #   내부에서 이미 mock_clear_cart 했으므로 여기서 별도 호출하지 않는다.
         # 그 위에 얹는 완료 고유값: stage=completed, order_id, storage_state_path.
         output = {
+            **({"messages": masked} if masked else {}),
             **product_context_reset(),
             **purchase_flow_reset(),
             **cart_clear(),

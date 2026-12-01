@@ -12,6 +12,11 @@ End-to-End 통합 테스트 — 실제 LLM 호출 포함.
   3. next_ask    - 다음 상품 요청 + QA
   4. deny_cancel - 거부 후 취소
 """
+import pytest
+
+# 실제 LLM API를 호출하므로 기본 실행/CI에서 제외한다. 수동 실행: pytest -m llm_smoke
+pytestmark = pytest.mark.llm_smoke
+
 import sys
 import uuid
 import os

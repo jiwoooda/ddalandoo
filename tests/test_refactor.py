@@ -32,7 +32,8 @@ def test_route_reorder_goes_to_reorder():
     assert route(_state(intent="reorder", confidence=0.95)) == "reorder_agent"
 
 def test_route_cancel():
-    assert route(_state(intent="cancel", confidence=0.95)) == "cancel"
+    # cancel은 바로 중단하지 않고 확인을 먼저 받는다(cancel_confirmation).
+    assert route(_state(intent="cancel", confidence=0.95)) == "cancel_confirmation"
 
 def test_route_unclear_goes_to_respond():
     assert route(_state(intent="unclear", confidence=0.3, needs_clarification=True)) == "respond"
@@ -347,7 +348,8 @@ def test_payment_agent_full_flow():
     # Step 4
     mock_clear_cart(uid)
     mock_add_to_cart(uid, product, 2, ["계란"])
-    s4 = {**base, "stage": "payment_processing", "pending_action": {"type": "payment_password"}, "intent": "confirm"}
+    s4 = {**base, "stage": "payment_processing", "pending_action": {"type": "payment_password"}, "intent": "confirm",
+          "messages": [{"role": "user", "content": "1234"}]}
     r4 = payment_agent_node(s4)
     assert r4["stage"] == "completed"
     assert r4["order_id"].startswith("ORDER-")
@@ -371,8 +373,10 @@ def test_reorder_agent_product_select_no_candidates():
         pending_action={"type": "product_select", "payload": {"candidates": []}},
     )
     result = reorder_agent_node(s)
-    assert result["stage"] == "product_confirming"
-    assert "번호" in result["pending_action"]["message"]
+    # 더 보여줄 후보가 없으면 같은 목록을 반복하지 않고 새 요청을 받도록 idle로 되돌린다.
+    assert result["stage"] == "idle"
+    assert result["pending_action"] is None
+    assert result["error"] == "reorder_exhausted"
 
 
 # ── context_agent 단독 테스트 ──────────────────────────────
