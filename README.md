@@ -55,8 +55,8 @@ User Input (Voice / Text)
 **Requirements:** Python 3.11+, Anthropic API key, OpenAI API key
 
 ```bash
-git clone https://github.com/jiwoooda/ddalangoo_agent
-cd ddalangoo-agent
+git clone https://github.com/jiwoooda/ddalangoo
+cd ddalangoo
 python -m venv .venv
 .venv/bin/pip install -e .          # macOS/Linux
 # .\.venv\Scripts\pip install -e .  # Windows

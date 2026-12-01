@@ -33,3 +33,6 @@ logs/
 # 대용량 평가 데이터 (샘플은 evals/data/*_sample.jsonl 참고, 전체 데이터셋은 별도 보관)
 *.jsonl
 data/
+
+# 개인 AI 작업 지시 파일
+CLAUDE_INSTRUCTION.md
