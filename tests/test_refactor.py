@@ -347,7 +347,8 @@ def test_payment_agent_full_flow():
     # Step 4
     mock_clear_cart(uid)
     mock_add_to_cart(uid, product, 2, ["계란"])
-    s4 = {**base, "stage": "payment_processing", "pending_action": {"type": "payment_password"}, "intent": "confirm"}
+    s4 = {**base, "stage": "payment_processing", "pending_action": {"type": "payment_password"}, "intent": "confirm",
+          "messages": [{"role": "user", "content": "1234"}]}
     r4 = payment_agent_node(s4)
     assert r4["stage"] == "completed"
     assert r4["order_id"].startswith("ORDER-")

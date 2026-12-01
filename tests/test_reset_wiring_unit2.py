@@ -105,6 +105,7 @@ def test_payment_completion_resets_categories_and_clears_cart():
         stage="payment_processing",
         intent="confirm",
         pending_action={"type": "payment_password", "message": "비밀번호"},
+        messages=[{"role": "user", "content": "1234"}],
         address_text="서울시 강남구 테헤란로 1",
         payment_idempotency_key="won37u2-key",
     )
