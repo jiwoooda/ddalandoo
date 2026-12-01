@@ -36,3 +36,7 @@ data/
 
 # 개인 AI 작업 지시 파일
 CLAUDE_INSTRUCTION.md
+
+# 컬리 로그인 세션(쿠키) — 절대 커밋 금지
+sessions/
+kurly_session.json

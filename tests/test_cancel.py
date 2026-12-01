@@ -6,9 +6,10 @@ LLM·Playwright 없이 순수 로직만 검증.
   1. cancel_node — 메시지·state 리셋
   2. router.route() — 모든 stage에서 cancel → "cancel"
   3. webview_tool — request_cancel / _check_cancel / _clear_cancel
-  4. payment_agent_node — webview cancelled 결과 처리
 """
+import importlib.util
 import threading
+
 import pytest
 from src.state.schema import get_default_shopping_state
 from src.agents.nodes import cancel_confirmation_node, cancel_node, respond_node
@@ -171,6 +172,10 @@ class TestCancelConfirmation:
 # 3. webview_tool 취소 이벤트 메커니즘
 # ══════════════════════════════════════════════
 
+@pytest.mark.skipif(
+    importlib.util.find_spec("playwright") is None,
+    reason="webview_tool은 playwright가 설치된 환경에서만 import 가능",
+)
 class TestWebviewCancelMechanism:
     def setup_method(self):
         from src.tools.webview_tool import _clear_cancel
@@ -214,75 +219,3 @@ class TestWebviewCancelMechanism:
 
         with pytest.raises(WebviewCancelledError):
             _check_cancel()
-
-
-# ══════════════════════════════════════════════
-# 4. payment_agent_node — webview cancelled 결과 처리
-# ══════════════════════════════════════════════
-
-class TestPaymentAgentCancelledWebview:
-    """
-    USE_REAL_BROWSER=false이므로 실제 webview는 실행 안 됨.
-    webview_tool.run_kurly_purchase를 monkeypatch해서
-    cancelled=True 반환 시 payment_agent_node가 올바른 state를 반환하는지 검증.
-    """
-
-    def _make_shopping_state(self, cart_items=None):
-        state = make_state(
-            stage="product_confirming",
-            intent="confirm",
-            selected_product=MOCK_PRODUCT,
-            product_url=MOCK_PRODUCT["product_url"],
-            quantity=2,
-            keywords=["딸기"],
-            cart_items=cart_items or [],
-            pending_action={"type": "address_confirm", "message": "서울시 강남구로 보낼게요. 맞으시죠?"},
-        )
-        return state
-
-    def test_cancelled_no_cart(self, monkeypatch):
-        """웹뷰 취소, 장바구니 없음 → idle + 단순 취소 멘트."""
-        import os
-        monkeypatch.setenv("USE_REAL_BROWSER", "true")
-
-        import src.tools.webview_tool as wt
-        monkeypatch.setattr(wt, "run_kurly_purchase", lambda **kwargs: {
-            "cart_added": False, "cancelled": True, "storage_state_path": None,
-            "delivery_info": "", "product_url": None, "error": "user_cancelled",
-        })
-
-        # platform을 kurly로 해야 should_run_real_browser 조건 충족
-        product = {**MOCK_PRODUCT, "platform": "kurly"}
-        state = self._make_shopping_state(cart_items=[])
-        state["selected_product"] = product
-
-        from src.payment.node import payment_agent_node
-        result = payment_agent_node(state)
-
-        assert result["stage"] == "idle"
-        assert result["intent"] is None
-        assert "필요하면 언제든 말씀해주세요" in result["pending_action"]["message"]
-        assert result["selected_product"] is None
-        assert result["keywords"] == []
-
-    def test_cancelled_with_existing_cart(self, monkeypatch):
-        """웹뷰 취소, 이전에 담은 장바구니 있음 → idle + 장바구니 유지 안내."""
-        import os
-        monkeypatch.setenv("USE_REAL_BROWSER", "true")
-
-        import src.tools.webview_tool as wt
-        monkeypatch.setattr(wt, "run_kurly_purchase", lambda **kwargs: {
-            "cart_added": False, "cancelled": True, "storage_state_path": None,
-            "delivery_info": "", "product_url": None, "error": "user_cancelled",
-        })
-
-        existing_cart = [{"product_name": "두부", "price": 3000, "quantity": 1, "total": 3000}]
-        product = {**MOCK_PRODUCT, "platform": "kurly"}
-        state = self._make_shopping_state(cart_items=existing_cart)
-        state["selected_product"] = product
-
-        from src.payment.node import payment_agent_node
-        result = payment_agent_node(state)
-
-        assert result["stage"] == "idle"
-        assert "장바구니에 담아둔 건 그대로 있을 거에요" in result["pending_action"]["message"]

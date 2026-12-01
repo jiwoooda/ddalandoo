@@ -55,7 +55,9 @@ def test_mock_purchase_invalidation_preserves_profile():
 def test_repository_purchase_invalidation_does_not_delete_profile(monkeypatch):
     backend_root = Path(__file__).resolve().parents[3]
     monkeypatch.syspath_prepend(str(backend_root))
-    from app.repositories import user_preference_repository as repository
+    # 모노레포 backend/app이 있는 환경에서만 실행된다(단독 레포에서는 skip).
+    repositories = pytest.importorskip("app.repositories")
+    repository = repositories.user_preference_repository
 
     deleted = []
     monkeypatch.setattr(repository, "_can_try_database", lambda: True)

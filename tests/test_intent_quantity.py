@@ -5,6 +5,11 @@ Intent Agent - quantity_confirm 구간 프롬프트 실험 (실시간 로그)
       python tests/test_intent_quantity.py --verbose   # 프롬프트 전문 포함
 pytest: python -m pytest tests/test_intent_quantity.py -v -s
 """
+import pytest
+
+# 실제 LLM API를 호출하므로 기본 실행/CI에서 제외한다. 수동 실행: pytest -m llm_smoke
+pytestmark = pytest.mark.llm_smoke
+
 import json
 import os
 import sys

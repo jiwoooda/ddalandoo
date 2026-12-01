@@ -1,0 +1,24 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[bridge]" pytest httpx
+      # API 키 없이 실행된다 — 실제 LLM을 부르는 테스트(llm_smoke)는 pyproject 설정으로 제외된다.
+      - name: Run tests
+        run: pytest -q

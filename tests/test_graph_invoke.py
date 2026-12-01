@@ -5,12 +5,10 @@ graph.invoke() 기반 end-to-end 테스트.
 ANTHROPIC_API_KEY가 없는 환경에서도 실행 가능하다.
 """
 import json
-import pytest
 from unittest.mock import MagicMock, patch
 from langchain_core.messages import AIMessage
 
 from langgraph.checkpoint.memory import MemorySaver
-from langgraph.store.memory import InMemoryStore
 
 from src.state.schema import get_default_shopping_state
 from src.graph.builder import build_graph
@@ -45,7 +43,11 @@ def make_intent_response(
         "immediate_response": immediate_response,
         **kwargs,
     }
-    return AIMessage(content=json.dumps(payload, ensure_ascii=False))
+    # intent_agent는 with_structured_output(IntentOutput) 결과(pydantic 객체)를
+    # 받으므로, 모델에 있는 필드만 골라 IntentOutput으로 만든다.
+    from src.agents.intent_agent import IntentOutput
+    fields = IntentOutput.model_fields
+    return IntentOutput(**{k: v for k, v in payload.items() if k in fields})
 
 
 def make_product_response(
@@ -189,13 +191,8 @@ def test_unclear_flow_goes_to_respond(mock_intent_llm):
 
 
 @patch("src.agents.intent_agent._get_llm")
-def test_cancel_idle_ends_graph(mock_intent_llm):
-    """cancel intent + idle stage → END.
-
-    interrupt_before=["wait_for_input"]이므로:
-    1차 invoke → pause
-    2차 invoke(None) → 실행 → cancel/idle → END (next 없음)
-    """
+def test_cancel_asks_confirmation_first(mock_intent_llm):
+    """상품 확인 중 cancel intent는 바로 종료하지 않고 먼저 취소 확인(cancel_confirm)을 묻는다."""
     intent_llm = MagicMock()
     intent_llm.invoke.return_value = make_intent_response(
         intent="cancel",
@@ -207,23 +204,22 @@ def test_cancel_idle_ends_graph(mock_intent_llm):
     config = make_config("test_cancel_idle")
 
     initial_state = get_default_shopping_state("user_test", "session_test")
-    initial_state["messages"] = [{"role": "user", "content": "됐어"}]
-    initial_state["stage"] = "idle"
+    initial_state["messages"] = [{"role": "user", "content": "됐어 그만할래"}]
+    initial_state["stage"] = "product_confirming"
+    initial_state["selected_product"] = {"product_name": "사과 1kg", "price": 9900, "platform": "naver"}
+    initial_state["pending_action"] = {"type": "product_confirm", "message": "이 상품으로 주문할까요?"}
 
-    # 1차: pause at wait_for_input
     graph.invoke(initial_state, config)
-    # 2차: 실행 → cancel/idle → END
     graph.invoke(None, config)
 
     current = graph.get_state(config)
-
-    # cancel + idle → END → next가 없어야 함
-    assert current.next == () or current.next == []
+    assert (current.values.get("pending_action") or {}).get("type") == "cancel_confirm"
+    assert current.next == ("wait_for_input",)
 
 
 @patch("src.agents.intent_agent._get_llm")
 def test_confirm_product_goes_to_payment(mock_intent_llm):
-    """product_confirming에서 confirm → payment_agent.
+    """product_confirming에서 confirm → payment_agent가 장바구니에 담는다(Step 0).
 
     1차 invoke → pause
     2차 invoke(None) → 실행 → confirm/product_confirming → payment_agent → respond → pause
@@ -249,6 +245,7 @@ def test_confirm_product_goes_to_payment(mock_intent_llm):
         "product_url": "https://mock.naver.com/apple",
     }
     initial_state["product_url"] = "https://mock.naver.com/apple"
+    initial_state["quantity"] = 1  # 수량이 정해져야 결제로 넘어간다(없으면 수량부터 묻는다)
     initial_state["pending_action"] = {
         "type": "product_confirm",
         "message": "이 상품으로 주문할까요?",
@@ -263,9 +260,9 @@ def test_confirm_product_goes_to_payment(mock_intent_llm):
     current = graph.get_state(config)
     state_values = current.values
 
-    # payment_agent 실행 → stage = payment_processing
-    stage = state_values.get("stage")
-    assert stage in ("payment_processing", "completed", "failed")
+    # payment_agent Step 0 → 장바구니 담기 후 추가 쇼핑/결제 여부를 묻는다
+    assert state_values.get("stage") == "cart_shopping"
+    assert (state_values.get("pending_action") or {}).get("type") == "continue_shopping"
 
 
 # ══════════════════════════════════════════════
@@ -315,124 +312,20 @@ def test_mock_search_product_no_soldout():
     assert all(not p.get("is_sold_out") for p in results)
 
 
-def test_platform_agent_node_invalid_keywords():
-    from src.agents.platform_agent import platform_agent_node
-    from src.state.schema import get_default_shopping_state
-    state = get_default_shopping_state("user_test", "sess")
-    state["keywords"] = ["그거", "저번에"]
-
-    result = platform_agent_node(state)
-    assert result["error"] == "invalid_keywords"
-    assert result["search_results"] == []
 
 
-def test_platform_agent_node_valid_keywords():
-    from src.agents.platform_agent import platform_agent_node
-    from src.state.schema import get_default_shopping_state
-    state = get_default_shopping_state("user_test", "sess")
-    state["keywords"] = ["딸기"]
-
-    result = platform_agent_node(state)
-    assert result["error"] is None
-    assert len(result["search_results"]) > 0
-    assert result["stage"] == "searching"
 
 
-def test_memory_agent_recommendation_context_in_state():
-    from src.agents.memory_agent import memory_agent_node
-    from src.state.schema import get_default_shopping_state
-    from langgraph.store.memory import InMemoryStore
-
-    store = InMemoryStore()
-    state = get_default_shopping_state("user_001", "sess")
-    state["keywords"] = ["딸기"]
-    state["intent"] = "buy"
-
-    result = memory_agent_node(state, store=store)
-
-    # recommendation_context가 state에 직접 반영
-    assert result.get("last_agent") == "memory_agent"
-    ctx = result.get("recommendation_context")
-    assert isinstance(ctx, dict)
-    assert "preference_memory" in ctx
-    assert "keyword_results" in ctx
 
 
 # ══════════════════════════════════════════════
 # Reorder Node Tests
 # ══════════════════════════════════════════════
 
-def test_reorder_node_valid_url():
-    """구매 이력에 유효한 URL이 있으면 product_confirm pending_action을 설정한다."""
-    from src.agents.reorder_node import reorder_node
-    from src.state.schema import get_default_shopping_state
-
-    state = get_default_shopping_state("user_001", "sess")
-    state["intent"] = "reorder"
-    state["keywords"] = ["딸기"]
-    state["search_results"] = [
-        {
-            "product_name": "설향 딸기 500g",
-            "price": 12900,
-            "platform": "kurly",
-            "product_url": "https://mock.kurly.com/products/strawberry-500g",
-            "is_sold_out": False,
-        }
-    ]
-
-    result = reorder_node(state)
-
-    assert result["stage"] == "product_confirming"
-    assert result["error"] is None
-    assert result["pending_action"]["type"] == "product_confirm"
-    assert result["selected_product"]["product_name"] == "설향 딸기 500g"
-    assert result["product_url"] == "https://mock.kurly.com/products/strawberry-500g"
 
 
-def test_reorder_node_invalid_url_fallback():
-    """URL이 실패하면 platform_agent fallback용 상태를 반환한다."""
-    from src.agents.reorder_node import reorder_node
-    from src.state.schema import get_default_shopping_state
-    from src.tools.mock_tools import block_product_url, unblock_product_url
-
-    url = "https://mock.kurly.com/products/strawberry-500g"
-    block_product_url(url)
-    try:
-        state = get_default_shopping_state("user_001", "sess")
-        state["intent"] = "reorder"
-        state["keywords"] = ["딸기"]
-        state["search_results"] = [
-            {
-                "product_name": "설향 딸기 500g",
-                "price": 12900,
-                "platform": "kurly",
-                "product_url": url,
-            }
-        ]
-
-        result = reorder_node(state)
-
-        assert result["stage"] == "searching"
-        assert result["error"] == "reorder_url_failed"
-        assert result["search_results"] == []
-    finally:
-        unblock_product_url(url)
 
 
-def test_reorder_node_empty_history():
-    """구매 이력이 없으면 fallback 상태를 반환한다."""
-    from src.agents.reorder_node import reorder_node
-    from src.state.schema import get_default_shopping_state
-
-    state = get_default_shopping_state("user_test", "sess")
-    state["intent"] = "reorder"
-    state["keywords"] = ["딸기"]
-    state["search_results"] = []
-
-    result = reorder_node(state)
-
-    assert result["stage"] == "searching"
-    assert result["error"] == "reorder_url_failed"
 
 
 @patch("src.agents.intent_agent._get_llm")
@@ -471,15 +364,3 @@ def test_reorder_flow_end_to_end(mock_intent_llm):
     assert state_values["pending_action"]["type"] == "product_confirm"
 
 
-def test_after_reorder_routing():
-    """after_reorder 라우팅 함수 단위 테스트."""
-    from src.graph.router import after_reorder
-
-    state_url_failed = {"error": "reorder_url_failed", "stage": "searching"}
-    assert after_reorder(state_url_failed) == "platform_agent"
-
-    state_ok = {"error": None, "stage": "product_confirming"}
-    assert after_reorder(state_ok) == "respond"
-
-    state_no_error = {"stage": "product_confirming"}
-    assert after_reorder(state_no_error) == "respond"

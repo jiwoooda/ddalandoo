@@ -1,5 +1,7 @@
 # 딸랑구 — Voice-First AI Shopping Assistant for Elderly
 
+[![tests](https://github.com/jiwoooda/ddalangoo/actions/workflows/tests.yml/badge.svg)](https://github.com/jiwoooda/ddalangoo/actions/workflows/tests.yml)
+
 > 고령 사용자를 위한 음성 기반 멀티에이전트 쇼핑 어시스턴트  
 > Graduation Project · Sookmyung Women's University · 2026
 
@@ -73,7 +75,8 @@ OPENAI_API_KEY=sk-proj-...
 python main.py                  # 기본 실행
 python main.py --user user_001  # 구매이력 있는 유저 (재구매 기능)
 python main.py --demo           # API 키 없이 구조 검증
-python tests/test_e2e.py        # E2E 테스트
+pytest                          # 단위·통합 테스트 (API 키 불필요)
+pytest -m llm_smoke             # 실제 LLM을 호출하는 E2E/스모크 테스트
 ```
 
 ## Test Users
